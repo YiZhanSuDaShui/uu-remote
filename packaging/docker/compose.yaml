@@ -1,8 +1,7 @@
 # docker compose up -d   (first run: log in once, see README.md in this directory)
 services:
   uu-remote:
-    image: ghcr.io/vallierdev/uu-remote-linux:latest
-    build: .
+    image: ghcr.io/yizhansudashui/uu-remote:latest
     container_name: uu-remote
     # Host networking gives WebRTC direct UDP paths; bridge mode also works but falls back to relays more often.
     network_mode: host

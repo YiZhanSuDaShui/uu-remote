@@ -5,8 +5,7 @@ on:
     tags: ['v*']
 
 permissions:
-  contents: write
-  packages: write
+  contents: read
 
 jobs:
   # GNOME/KDE Wayland engine: libei >= 1.1 first ships in Ubuntu 24.04, so this plugin needs
@@ -89,6 +88,8 @@ jobs:
   # One publisher, so the matrix legs never race to create the release.
   release:
     needs: build
+    permissions:
+      contents: write
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
@@ -105,12 +106,22 @@ jobs:
             uu-remote-linux_*.deb
             uu-remote-linux_*.deb.sha256
 
-  # Headless NAS image (packaging/docker/), built from the release tarball published by the job above.
+  # Build from this run's artifact, not an anonymous download from a private Release.
   docker:
     needs: release
     runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: package-x86_64
+          path: ${{ runner.temp }}/docker-context
+      - name: Resolve image name
+        id: image
+        run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -118,9 +129,12 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
       - uses: docker/build-push-action@v6
         with:
-          context: packaging/docker
+          context: ${{ runner.temp }}/docker-context
+          file: packaging/docker/Dockerfile
+          platforms: linux/amd64
           build-args: VERSION=${{ github.ref_name }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
           push: true
           tags: |
-            ghcr.io/vallierdev/uu-remote-linux:${{ github.ref_name }}
-            ghcr.io/vallierdev/uu-remote-linux:latest
+            ${{ steps.image.outputs.name }}:${{ github.ref_name }}
+            ${{ steps.image.outputs.name }}:latest

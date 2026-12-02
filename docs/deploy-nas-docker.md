@@ -2,8 +2,8 @@
 
 **简体中文** | [English](#english)
 
-镜像：[`ghcr.io/vallierdev/uu-remote-linux`](https://github.com/VallierDev/uu-remote-linux/pkgs/container/uu-remote-linux)
-（标签 `latest` 或具体版本如 `v0.2.8`）
+镜像：[`ghcr.io/yizhansudashui/uu-remote`](https://github.com/YiZhanSuDaShui/uu-remote/pkgs/container/uu-remote)
+（标签 `latest` 或具体版本如 `v0.2.72`）
 
 把本项目主机跑在没有桌面的 NAS 上之后，就能在外面用官方 UU 远程客户端（手机 / Mac / Windows）：
 
@@ -20,6 +20,7 @@
 - x86_64 的 NAS（群晖 DSM 7.2 及以上已安装「Container Manager」，或任意装了 Docker 的 Linux NAS）。ARM 机型暂不支持。
 - 能 SSH 登录 NAS（群晖：控制面板 → 终端机和 SNMP → 启用 SSH），并有管理员权限（`sudo`）。
 - 手机上的 UU 远程 App，用于扫码登录。
+- 镜像是私有的。首次拉取前执行 `sudo docker login ghcr.io`，使用有包读取权限的 GitHub 账号和带 `read:packages` 权限的经典个人访问令牌。不要把令牌写入 `compose.yaml`。
 
 ## 第一步：建目录和配置
 
@@ -36,7 +37,7 @@ cd /volume1/docker/uu-remote
 ```yaml
 services:
   uu-remote:
-    image: ghcr.io/vallierdev/uu-remote-linux:latest
+    image: ghcr.io/yizhansudashui/uu-remote:latest
     container_name: uu-remote
     network_mode: host          # 让远程连接尽量走直连，速度更快
     restart: unless-stopped
@@ -110,7 +111,10 @@ sudo docker compose down          # 停止并删除容器
 
 ## English
 
-Image: [`ghcr.io/vallierdev/uu-remote-linux`](https://github.com/VallierDev/uu-remote-linux/pkgs/container/uu-remote-linux)
+Image: [`ghcr.io/yizhansudashui/uu-remote`](https://github.com/YiZhanSuDaShui/uu-remote/pkgs/container/uu-remote)
+
+The image is private. Before pulling, run `sudo docker login ghcr.io` with a GitHub account that can read the package
+and a personal access token (classic) with `read:packages`. Do not store the token in `compose.yaml`.
 
 Runs this project's host headless on a desktop-less NAS (x86_64, e.g. Synology DSM 7.2+ with Container Manager) for the
 official UU Remote clients: **file transfer** (folders you mount at `/data`), **terminal** (bash inside the container) and
@@ -119,7 +123,7 @@ official UU Remote clients: **file transfer** (folders you mount at `/data`), **
 ```sh
 sudo mkdir -p /volume1/docker/uu-remote/config && sudo chmod 700 /volume1/docker/uu-remote/config
 cd /volume1/docker/uu-remote
-# compose.yaml: image ghcr.io/vallierdev/uu-remote-linux:latest, network_mode: host,
+# compose.yaml: image ghcr.io/yizhansudashui/uu-remote:latest, network_mode: host,
 #   volumes ./config:/config and /volume1/your-share:/data  (see the Chinese section above)
 sudo docker compose pull
 sudo docker compose run --rm uu-remote login --no-gui   # scan the QR with the UU mobile app; the QR is a credential

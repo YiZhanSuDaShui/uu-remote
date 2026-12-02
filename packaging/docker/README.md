@@ -1,9 +1,22 @@
 # Docker（群晖 / NAS，无桌面）
 
-本目录是 [`ghcr.io/vallierdev/uu-remote-linux`](https://github.com/VallierDev/uu-remote-linux/pkgs/container/uu-remote-linux) 镜像的构建文件。
-**部署和使用步骤见 [docs/deploy-nas-docker.md](../../docs/deploy-nas-docker.md)。**
+镜像 / Image: [`ghcr.io/yizhansudashui/uu-remote`](https://github.com/YiZhanSuDaShui/uu-remote/pkgs/container/uu-remote)。
 
-This directory builds the `ghcr.io/vallierdev/uu-remote-linux` image; see
-[docs/deploy-nas-docker.md](../../docs/deploy-nas-docker.md#english) for deployment.
+部署与私有镜像认证见[群晖 / NAS 部署指南](../../docs/deploy-nas-docker.md)。
+See the [NAS guide](../../docs/deploy-nas-docker.md#english) for deployment and registry authentication.
 
-自行构建 / build locally: `docker compose build`（`Dockerfile` 从 GitHub 发布包安装 `uuremote-server`，可用 `--build-arg VERSION=vX.Y.Z` 指定版本）。
+## 本地构建 / Build locally
+
+在仓库根目录运行。先用可访问私有仓库的 GitHub 账号登录 `gh`。
+Run from the repository root after signing in to `gh` with access to the private repository.
+
+```sh
+version=v0.2.72
+file="uu-remote-linux-$version-x86_64-linux.tar.gz"
+context=$(mktemp -d)
+gh release download "$version" --repo YiZhanSuDaShui/uu-remote \
+  --pattern "$file" --pattern "$file.sha256" --dir "$context" &&
+docker build --platform linux/amd64 --file packaging/docker/Dockerfile \
+  --build-arg VERSION="$version" --tag uu-remote:local "$context"
+rm -rf "$context"
+```
