@@ -215,6 +215,15 @@ static gboolean verify(gpointer unused) {
     gtk_combo_box_set_active(GTK_COMBO_BOX(fields->auth), 0);
     gtk_dialog_response(GTK_DIALOG(relay_dialog), GTK_RESPONSE_APPLY);
     g_assert_false(relay_has_password);
+    relay_fixture_host[0] = '\0';
+    gtk_button_clicked(GTK_BUTTON(settings_button(window)));
+    reopened = gtk_window_list_toplevels(); fields = NULL;
+    for (GList *w = reopened; w && !fields; w = w->next) fields = g_object_get_data(G_OBJECT(w->data), "uu-relay-fields");
+    g_list_free(reopened);
+    g_assert_nonnull(fields);
+    g_assert_cmpint(gtk_combo_box_get_active(GTK_COMBO_BOX(fields->auth)), ==, 1);
+    g_assert_true(gtk_widget_get_sensitive(fields->password));
+    g_assert_false(gtk_widget_get_sensitive(fields->identity));
 #endif
     gtk_main_quit();
     return G_SOURCE_REMOVE;

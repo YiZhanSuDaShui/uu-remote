@@ -403,7 +403,7 @@ connect from 开始协助 (remote assistance) in UU Remote.
 
 ### Optional host signaling relay
 
-On the host, open the main window (`uuremote-server show`), choose **Settings → Signaling relay (SSH)**, enter the server, SSH port and account, and select **SSH password** or **SSH key**, then **Save relay**. Password mode requires a server that permits SSH password authentication and a local OpenSSH client 8.4 or newer; no private key is needed. In key mode, leaving the path empty uses default OpenSSH identities or an SSH agent available to the host service. In either mode, add the independently verified server host key to the service user's `known_hosts` first.
+On the host, open the main window (`uuremote-server show`), choose **Settings → Signaling relay (SSH)**, enter the server IP, SSH port, account and password, then select **Save relay**. New settings default to **SSH password**, which requires a server that permits password authentication and OpenSSH 8.4 or newer; no private key is needed. You can switch to **SSH key** if preferred; leaving its path empty uses default identities or an SSH agent. The first connection remembers the server's host key automatically; a changed key is rejected. Make sure the server address is trusted.
 
 Local `relay.json`, beside the login config, has mode `0600`. Passwords are stored in plain text and never put in command arguments or logs. A saved password is not shown when reopening the dialog. Leave its field blank to keep it only if the server, port and account are unchanged. Switching to key mode removes the saved password; key contents are never stored. Edits apply when the next room is created, without disconnecting an active session. Clear the server and save to disable the managed relay.
 

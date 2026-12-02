@@ -169,7 +169,8 @@ fn merge_routes(external: Routes, managed: Routes) -> Routes {
 
 fn ssh_command(config: &Settings, routes: Routes) -> Command {
     let mut command = Command::new("ssh");
-    command.args(["-F", "/dev/null", "-NT", "-o", "StrictHostKeyChecking=yes",
+    // Trust on first use; never send credentials to a host whose saved key changed.
+    command.args(["-F", "/dev/null", "-NT", "-o", "StrictHostKeyChecking=accept-new",
         "-o", "ExitOnForwardFailure=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
         "-o", "ServerAliveCountMax=3", "-o", "KbdInteractiveAuthentication=no",
         "-o", "ForwardAgent=no", "-o", "ForwardX11=no"])
@@ -294,7 +295,7 @@ mod tests {
         assert!(args.windows(2).any(|w| w == ["-D", "127.0.0.1:38144"]));
         assert!(args.windows(2).any(|w| w == ["-i", "/home/test/my key"]));
         assert!(args.ends_with(&["--", "relay.example.invalid"]));
-        assert!(args.contains(&"StrictHostKeyChecking=yes") && args.contains(&"BatchMode=yes"));
+        assert!(args.contains(&"StrictHostKeyChecking=accept-new") && args.contains(&"BatchMode=yes"));
     }
     #[test]
     fn overrides_and_settings_round_trip() {
@@ -332,7 +333,7 @@ mod tests {
         }
         let command = ssh_command(&config, Routes { room: Some(38143), signaling: Some(38144) });
         let args: Vec<_> = command.as_std().get_args().map(|v| v.to_str().unwrap()).collect();
-        assert!(args.contains(&"StrictHostKeyChecking=yes") && args.contains(&"PreferredAuthentications=password"));
+        assert!(args.contains(&"StrictHostKeyChecking=accept-new") && args.contains(&"PreferredAuthentications=password"));
         assert!(args.contains(&"PasswordAuthentication=yes") && args.contains(&"NumberOfPasswordPrompts=1"));
         assert!(!args.contains(&"-i") && !args.iter().any(|arg| arg.contains(secret)));
         assert!(!command.as_std().get_envs().filter_map(|(_, value)| value).any(|value| value.to_string_lossy().contains(secret)));

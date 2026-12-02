@@ -134,8 +134,8 @@ static void on_host_settings(GtkButton *button, gpointer parent) {
     relay_row(grid, 4, L("私钥文件路径", "Private key path"), fields->identity);
     relay_row(grid, 5, L("SSH 密码", "SSH password"), fields->password);
     gtk_box_pack_start(GTK_BOX(area), grid, FALSE, FALSE, 0);
-    GtkWidget *help = label(L("先在本机核验并信任服务器主机密钥。密码只在本机明文保存；修改在下次建房生效。",
-        "Verify and trust the server host key first. Passwords are stored locally in plain text. Changes apply when the next room is created."), "note");
+    GtkWidget *help = label(L("首次连接自动记录服务器身份。密码只在本机明文保存；修改在下次建房生效。",
+        "The server identity is remembered on first use. Passwords are stored locally in plain text. Changes apply when the next room is created."), "note");
     gtk_label_set_line_wrap(GTK_LABEL(help), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(help), 58);
     gtk_box_pack_start(GTK_BOX(area), help, FALSE, FALSE, 0);
@@ -154,7 +154,7 @@ static void on_host_settings(GtkButton *button, gpointer parent) {
     gtk_entry_set_text(GTK_ENTRY(fields->identity), identity);
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(fields->port), port);
     if (has_password) gtk_entry_set_placeholder_text(GTK_ENTRY(fields->password), L("已保存，留空保留", "Saved; leave blank to keep"));
-    gtk_combo_box_set_active(GTK_COMBO_BOX(fields->auth), has_password ? 1 : 0);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(fields->auth), (has_password || host[0] == '\0') ? 1 : 0);
     on_relay_auth(GTK_COMBO_BOX(fields->auth), fields);
     g_signal_connect(fields->auth, "changed", G_CALLBACK(on_relay_auth), fields);
     g_object_set_data_full(G_OBJECT(dialog), "uu-relay-fields", fields, g_free);
