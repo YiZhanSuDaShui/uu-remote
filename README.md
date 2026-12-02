@@ -7,8 +7,9 @@
 - [`timelines/`](timelines) 和 [`reviews/`](reviews)：按上游编号保存时间线和 PR 审核。原作者、时间戳、状态及相关链接保留在记录中。
 - `upstream.bundle`：上游 Git 快照，包含 2 个分支、105 个 Git 标签和 181 个 `refs/pull/*` 引用。
 - 最近 3 个版本（`v0.2.70` 至 `v0.2.72`）的发布说明及附件在[目标 Releases](https://github.com/YiZhanSuDaShui/uu-remote/releases)；其余 Release 在这里保留元数据，不复制附件。
+- 私有 GHCR 镜像 `ghcr.io/yizhansudashui/uu-remote` 已复制 `v0.2.70`、`v0.2.71`、`v0.2.72` 和 `latest`，并[核验镜像摘要](https://github.com/YiZhanSuDaShui/uu-remote/actions/runs/46861493342)。新版本由目标仓库的 Release 工作流构建和发布。
 
-Issue 与 PR 没有作为新条目发布；链接中的远程图片、附件、Packages 和 Actions 二进制产物仍指向上游。Actions 历史是数据归档，不是目标仓库的运行记录。凭据和上游非公开设置不在归档中。
+Issue 与 PR 没有作为新条目发布，正文中的图片与附件链接仍指向原位置。Actions 的 837 次历史运行和 644 个产物仅保留清单，不导入为目标仓库的运行，也不复制历史 Actions 二进制产物。凭据和上游非公开设置不在归档中。
 
 如需取出某个历史 PR，先下载 `upstream.bundle`，再在本地仓库中运行：
 
