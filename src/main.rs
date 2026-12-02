@@ -2,6 +2,7 @@
 //! Zero-Wine, Zero-Python, Single-Binary, 5 Native Tools Integrated
 
 mod ws_transport;
+mod relay;
 mod engine_plugin;
 mod doctor;
 mod wol;
@@ -801,11 +802,20 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
     let mut next_controller = crate::input::Controller::Other;
     // Tool peers ask here to become the desktop (capture_desktop on an existing connection, #99).
     let (desktop_requests, mut desktop_requested) = mpsc::unbounded_channel::<String>();
+    let mut relay = relay::Relay::default();
 
     loop {
         if *shutdown.borrow() {
             return Ok(());
         }
+        let routes = if assist.as_ref().is_some_and(|session| !session.is_account()) {
+            relay::Routes::default()
+        } else {
+            tokio::select! {
+                routes = relay.prepare(auth.creds.api_base() == auth::DEFAULT_BASE_URL) => routes,
+                _ = shutdown.changed() => return Ok(()),
+            }
+        };
         log::info!("Requesting fresh room credentials from NetEase cloud...");
         let room_result = tokio::select! {
             result = async {
@@ -814,7 +824,7 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
                         let result = session.room().await.map_err(auth::RoomError::Other);
                         auth = session.client.clone(); result
                     }
-                    _ => auth.create_room().await,
+                    _ => auth.create_room(routes.room).await,
                 }
             } => result,
             _ = shutdown.changed() => return Ok(()),
@@ -847,7 +857,7 @@ async fn serve(mut capture: Arc<ScreenCapture>, input: Arc<InputInjector>, shutd
         let (tx_event, mut rx_event) = mpsc::channel::<SignalingEvent>(64);
         let tx_timer = tx_event.clone();
         let connected = tokio::select! {
-            result = SignalingClient::connect(&room_data.signaling_server, &room_data.token, tx_event) => result,
+            result = SignalingClient::connect(&room_data.signaling_server, &room_data.token, tx_event, routes.signaling) => result,
             _ = shutdown.changed() => return Ok(()),
         };
         let signaling_client = match connected {

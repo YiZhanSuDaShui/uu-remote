@@ -359,9 +359,57 @@ impl UUAuthClient {
             .map_err(|_| "assist request construction failed".into())
     }
 
-    /// 向网易服务器请求创建房间，获取最新的信令服务器与鉴权 Token
-    pub async fn create_room(&self) -> Result<RoomData, RoomError> {
-        let (status, body) = self.post_json("/api/v1/room/create", &serde_json::json!({})).await.map_err(RoomError::Other)?;
+    const ROOM_PATH: &str = "/api/v1/room/create";
+
+    fn room_tunnel_port(&self, port: Option<u16>) -> Option<u16> {
+        port.filter(|p| *p != 0 && self.creds.api_base() == DEFAULT_BASE_URL)
+    }
+
+    fn room_tunnel_builder(port: u16) -> reqwest::ClientBuilder {
+        reqwest::Client::builder().https_only(true).no_proxy()
+            .redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never())
+            .connect_timeout(std::time::Duration::from_secs(5)).timeout(std::time::Duration::from_secs(12))
+            .resolve("api.nrd.nie.163.com", ([127, 0, 0, 1], port).into())
+    }
+
+    fn room_tunnel_post(&self, client: &reqwest::Client) -> reqwest::RequestBuilder {
+        let path = Self::ROOM_PATH;
+        let mut headers = self.build_headers("POST", path, "{}");
+        for name in ["authorization", "cookie", "x-csrf-token", "x-param-sign"] {
+            if let Some(value) = headers.get_mut(name) { value.set_sensitive(true); }
+        }
+        client.post(format!("{DEFAULT_BASE_URL}{path}")).headers(headers).body("{}")
+    }
+
+    async fn request_room(&self, port: Option<u16>) -> Result<(u16, serde_json::Value), RoomError> {
+        let tunnel = self.room_tunnel_port(port).map(|port| Self::room_tunnel_builder(port).build()).transpose()
+            .map_err(|_| RoomError::Other("Room tunnel client setup failed".into()))?;
+        self.request_room_via(tunnel.as_ref()).await
+    }
+
+    async fn request_room_via(&self, tunnel: Option<&reqwest::Client>) -> Result<(u16, serde_json::Value), RoomError> {
+        if let Some(client) = tunnel {
+            match self.room_tunnel_post(client).send().await {
+                Ok(response) => {
+                    let status = response.status().as_u16();
+                    let body = response.json().await.unwrap_or(serde_json::Value::Null);
+                    if status == 200 && body.get("code").and_then(|v| v.as_i64()) == Some(0) {
+                        log::info!("Room created through the configured TLS tunnel");
+                    }
+                    return Ok((status, body));
+                }
+                Err(error) if error.is_connect() => {
+                    log::warn!("Room tunnel connection failed; using the original route");
+                }
+                Err(_) => return Err(RoomError::Other("Room tunnel request failed".into())),
+            }
+        }
+        self.post_json(Self::ROOM_PATH, &serde_json::json!({})).await.map_err(RoomError::Other)
+    }
+
+    /// Create an account room. Only this POST can use the dedicated TLS tunnel.
+    pub async fn create_room(&self, tunnel_port: Option<u16>) -> Result<RoomData, RoomError> {
+        let (status, body) = self.request_room(tunnel_port).await?;
         let code = body.get("code").and_then(|c| c.as_i64()).unwrap_or(-1);
         if code == TOKEN_INVALID { return Err(RoomError::LoginExpired); }
         if status == 200 && code == 0 {
@@ -372,8 +420,7 @@ impl UUAuthClient {
                 return Ok(room);
             }
         }
-        Err(RoomError::Other(format!("create_room error http {status} code {code}: {}",
-            body.get("msg").and_then(|m| m.as_str()).unwrap_or(""))))
+        Err(RoomError::Other(format!("create_room error http {status} code {code}")))
     }
 }
 
@@ -388,6 +435,10 @@ fn room_token_lifetime(token: &str, now: u64) -> Option<i64> {
     let remaining = claims.get("exp")?.as_i64()?.saturating_sub(i64::try_from(now).ok()?);
     (remaining.unsigned_abs() <= 7 * 24 * 3600).then_some(remaining)
 }
+
+#[cfg(test)]
+#[path = "room_tunnel_tests.rs"]
+mod room_tunnel_tests;
 
 #[cfg(test)]
 mod room_lifetime_tests {

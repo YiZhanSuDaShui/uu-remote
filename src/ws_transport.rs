@@ -52,6 +52,29 @@ pub async fn connect(request: Request, timeout: Duration) -> Result<Socket, Stri
     }
 }
 
+/// Only the account host supplies this port; the viewer and guest use `connect` unchanged.
+pub(crate) async fn connect_host(request: Request, timeout: Duration, tunnel_port: Option<u16>) -> Result<Socket, String> {
+    if let Some(port) = tunnel_port.filter(|p| *p != 0 && request.uri().scheme_str() == Some("wss")) {
+        let client = tunnel_client(port)?.build().map_err(|_| "Signaling tunnel client setup failed")?;
+        let mut tunneled = Request::builder().method(request.method().clone()).uri(request.uri().clone())
+            .version(request.version()).body(()).map_err(|_| "Signaling tunnel request setup failed")?;
+        *tunneled.headers_mut() = request.headers().clone();
+        if let Ok(Ok(socket)) = tokio::time::timeout(timeout.min(Duration::from_secs(7)), connect_with_client(&client, tunneled)).await {
+            log::info!("WebSocket signaling connected through the configured tunnel");
+            return Ok(socket);
+        }
+        log::warn!("Signaling tunnel unavailable; retrying once on the original route");
+    }
+    connect(request, timeout).await
+}
+
+fn tunnel_client(port: u16) -> Result<reqwest::ClientBuilder, &'static str> {
+    let proxy = reqwest::Proxy::all(format!("socks5h://127.0.0.1:{port}"))
+        .map_err(|_| "Signaling tunnel proxy setup failed")?;
+    Ok(reqwest::Client::builder().no_proxy().proxy(proxy).http1_only()
+        .redirect(reqwest::redirect::Policy::none()).retry(reqwest::retry::never()))
+}
+
 async fn connect_with_client(client: &reqwest::Client, request: Request) -> Result<Socket, String> {
     let (mut parts, _) = request.into_parts();
     if parts.method != reqwest::Method::GET || parts.headers.contains_key(SEC_WEBSOCKET_EXTENSIONS)
@@ -69,7 +92,7 @@ async fn connect_with_client(client: &reqwest::Client, request: Request) -> Resu
     for name in ["x-nrd-auth", "authorization", "cookie"] {
         if let Some(value) = parts.headers.get_mut(name) { value.set_sensitive(true); }
     }
-    // reqwest owns DNS/TCP/proxy CONNECT/TLS. No custom relay, direct fallback or redirect.
+    // reqwest owns DNS/TCP/proxy/TLS. This layer never follows redirects or retries.
     let response = client.get(url).version(reqwest::Version::HTTP_11).headers(parts.headers).send().await
         .map_err(|e| if e.is_timeout() { "WS connect failed: timeout" } else if e.is_connect() { "WS connect failed: connection" } else { "WS connect failed: request" })?;
     if response.status() != reqwest::StatusCode::SWITCHING_PROTOCOLS {

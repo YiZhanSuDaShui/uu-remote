@@ -377,6 +377,16 @@ install -Dm644 packaging/common/desktop/uu-remote-linux-viewer.desktop ~/.local/
 验证情况：访客身份下的连接、错误验证码拒绝、用完换码、关闭后不可连接、登录与退出登录的切换，已用官方 Mac 客户端实测通过。
 **登录状态下的远程协助尚未用另一个账号实测**（同一账号的设备不能互相发起远程协助，这是官方限制）。
 
+### 可选：被控端信令中转
+
+在被控机打开主窗口（`uuremote-server show`），进入**设置 → 信令中转（SSH）**，填写服务器、SSH 端口和专用账号，然后点**保存中转**。私钥文件路径可选；留空使用 OpenSSH 默认密钥或当前服务可访问的 SSH agent。先为运行被控端的 Linux 用户配置公钥认证，并将核对过的服务器主机密钥加入该用户的 `known_hosts`。不接受密码或未知主机密钥。
+
+中转参数单独保存在登录配置旁的 `relay.json`（权限 `0600`），只保存私钥路径，不保存密钥内容。保存或更换服务器在下一次建房时生效，不会主动断开当前会话。要停用界面管理的中转，清空服务器再保存。
+
+已有 SSH/systemd 隧道的无头部署可以继续通过环境变量指定两个 `127.0.0.1` 监听端口。每项优先于界面设置，设置为 `0` 可单独关闭相应分流。未配置中转时保持原连接方式。
+
+只有账号被控端的建房和 `wss://` 信令会使用中转；自定义 API 不走建房隧道，`ws://` 不走 SOCKS。登录、访客协助、控制端、TURN/ICE 和媒体均不受影响。隧道不可用时按原路径回退；收到建房 HTTP 或业务拒绝后不会立即再发一个 POST。
+
 ## 没有显示器的服务器
 
 **无头模式**：只要终端、文件传输和端口映射，不需要图形界面。在服务里加 `Environment=UU_DESKTOP_BACKEND=none`，
@@ -422,6 +432,8 @@ systemctl --user restart uuremote-native.service
 | `UU_BASE_URL` | 云端 API 基础地址（默认 `https://api.nrd.nie.163.com`）；配置文件中对应 `base_url`，环境变量优先；已设置但无效（如缺少 `https://`）时报错；扫码登录成功后会把所用地址写入配置文件的 `base_url`，使不带该变量启动的被控端服务把凭据发往同一服务器。长期使用请只写配置文件的 `base_url`，不要在 systemd unit 里设置本变量：它会覆盖配置文件，若与登录时所用地址不同，凭据会被发往另一台服务器 |
 | `UU_CLIENT_VERSION` | 上报给网易云端的客户端版本号（`x-param-vn` 与 User-Agent），被控端和控制端默认均为 `4.49.0.6162`，与 Linux 组件自身版本无关。配置文件中对应 `client_version`，环境变量优先。 |
 | `UU_VERSION_CODE` | 上报给网易云端的客户端版本代码（`x-param-vc`），被控端和控制端默认均为 `6162`。配置文件中对应 `version_code`，环境变量优先。 |
+| `UU_ROOM_TUNNEL_PORT` | 已有 SSH 固定转发的本机端口，只用于账号被控端默认 API 的建房 HTTPS；例如 `38143`。 |
+| `UU_SIGNALING_TUNNEL_PORT` | 已有 SSH SOCKS5 动态转发的本机端口，只用于账号被控端 `wss://` 信令；例如 `38144`。 |
 | `UU_DESKTOP_BACKEND` | `auto` / `x11` / `wayland` / `portal` / `kms`（实验性特性） / `none`（无头模式） |
 | `UU_DESKTOP_RESIZE=0` | X11 下控制端切换分辨率时不改桌面分辨率，只缩放编码画面 |
 | `UU_NVENC_RGB=0` / `=1` | NVENC 直接编码 BGRA（省 CPU）。显示器接在 NVIDIA 卡上时默认关闭（同卡合成时直吃反而更慢），`0` 强制关，`1` 强制开 |

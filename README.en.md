@@ -401,6 +401,16 @@ connect from 开始协助 (remote assistance) in UU Remote.
   terminal (`allow` / `deny` / `reset` / `mode …` / `refresh …` / `off`).
 - **Security**: the ID and code give full control (desktop, files, terminal). Share them only with people you trust.
 
+### Optional host signaling relay
+
+On the host, open the main window (`uuremote-server show`), choose **Settings → Signaling relay (SSH)**, enter the server, SSH port and dedicated account, and select **Save relay**. The key path is optional; if omitted, OpenSSH uses the default identities or an SSH agent available to the host service. Set up public-key authentication for the local service user and add the independently verified server host key to that user's `known_hosts` first. Passwords and unknown host keys are not accepted.
+
+Unencrypted `relay.json` beside the login config has mode `0600`. It stores only connection settings and the optional key path, not the key itself. Edits apply when the next room is created and do not disconnect an active session. Clear the server and save to disable the managed relay.
+
+Headless deployments with an existing SSH/systemd tunnel can still specify both `127.0.0.1` listener ports via environment variables. Each overrides the saved relay for that route; set it to `0` to disable that route. With no relay configured, routing is unchanged.
+
+Only room creation and `wss://` signaling on the signed-in host are routed. A custom API skips the room tunnel and `ws://` skips SOCKS. Login, guest assistance, the viewer, TURN/ICE and media are unchanged. A connection failure can use the original route; a room HTTP or application rejection never causes an immediate second POST.
+
 Optional launcher icon:
 
 ```sh
@@ -461,6 +471,8 @@ Common environment variables:
 | `UU_BASE_URL` | Cloud API base URL (default `https://api.nrd.nie.163.com`); corresponds to `base_url` in config file, environment variable takes precedence; a set but invalid value (e.g. missing `https://`) is an error; a successful QR login saves the address it used as `base_url` in the config file, so a host service started without the variable sends the credentials to the same server. For a lasting setup use only the config file `base_url` and do not set this variable in the systemd unit: it overrides the config file, and if it differs from the address used at login the credentials go to the other server |
 | `UU_CLIENT_VERSION` | Reported UU client version (`x-param-vn` and User-Agent). Defaults to `4.49.0.6162` for both host and viewer, independently of the Linux package version. Corresponds to `client_version` in the config file. The environment variable takes precedence. |
 | `UU_VERSION_CODE` | Reported UU client version code (`x-param-vc`). Defaults to `6162` for both host and viewer. Corresponds to `version_code` in the config file. The environment variable takes precedence. |
+| `UU_ROOM_TUNNEL_PORT` | Local port of an existing SSH fixed forward for account-host room creation over HTTPS on the default API; e.g. `38143`. |
+| `UU_SIGNALING_TUNNEL_PORT` | Local port of an existing SSH SOCKS5 dynamic forward for account-host `wss://` signaling only; e.g. `38144`. |
 | `UU_DESKTOP_BACKEND` | `auto` / `x11` / `wayland` / `portal` / `kms` (experimental feature) / `none` (headless) |
 | `UU_DESKTOP_RESIZE=0` | on X11, keep the desktop resolution and only scale the encoded stream when the viewer picks a resolution |
 | `UU_NVENC_RGB=0` / `=1` | NVENC encodes BGRA directly (saves CPU). Off by default when a monitor is connected to the NVIDIA card (slower when the desktop is composited on the same GPU); `0` forces off, `1` forces on |

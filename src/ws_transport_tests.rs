@@ -243,3 +243,76 @@ async fn wss_connect_keeps_origin_auth_inside_tls_and_requires_trusted_certifica
         tokio::time::timeout(Duration::from_secs(5), server).await.unwrap().unwrap();
     }
 }
+
+#[tokio::test]
+async fn socks_signaling_resolves_remote_domain_and_keeps_credentials_inside_tls() {
+    use std::sync::Arc;
+    use tokio_rustls::{rustls, TlsAcceptor};
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
+    const HOST: &str = "signal.example.invalid";
+    let cert = rcgen::generate_simple_self_signed(vec![HOST.into()]).unwrap();
+    let der = cert.serialize_der().unwrap();
+    let root = reqwest::Certificate::from_der(&der).unwrap();
+    let server = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions().unwrap().with_no_client_auth()
+        .with_single_cert(vec![CertificateDer::from(der)],
+            PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.serialize_private_key_der()))).unwrap();
+    let socks = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socks.local_addr().unwrap().port();
+    tokio::time::timeout(Duration::from_secs(6), async {
+        let mock = tokio::spawn(async move {
+            let (mut socket, _) = socks.accept().await.unwrap();
+            let mut greeting = [0; 2];
+            socket.read_exact(&mut greeting).await.unwrap();
+            assert_eq!(greeting[0], 5);
+            let mut methods = vec![0; usize::from(greeting[1])];
+            socket.read_exact(&mut methods).await.unwrap();
+            assert!(methods.contains(&0));
+            socket.write_all(&[5, 0]).await.unwrap();
+            let mut target = [0; 5];
+            socket.read_exact(&mut target).await.unwrap();
+            assert_eq!(&target[..4], &[5, 1, 0, 3]); // Domain, not a locally resolved address.
+            let mut host = vec![0; usize::from(target[4])];
+            socket.read_exact(&mut host).await.unwrap();
+            assert_eq!(host, HOST.as_bytes());
+            assert_eq!(socket.read_u16().await.unwrap(), 443);
+            socket.write_all(&[5, 0, 0, 1, 127, 0, 0, 1, 0, 0]).await.unwrap();
+            let mut tls = TlsAcceptor::from(Arc::new(server)).accept(socket).await.unwrap();
+            assert_eq!(tls.get_ref().1.server_name(), Some(HOST));
+            let received = read_headers(&mut tls).await;
+            assert!(received.starts_with("GET /socket.io/"));
+            assert_eq!(header(&received, "x-nrd-auth"), Some("fixture-room-secret"));
+            let accept = derive_accept_key(header(&received, "sec-websocket-key").unwrap().as_bytes());
+            let mut reply = format!("HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Accept: {accept}\r\n\r\n").into_bytes();
+            reply.extend_from_slice(&[0x81, 3, b'0', b'{', b'}']);
+            tls.write_all(&reply).await.unwrap();
+        });
+        let client = tunnel_client(port).unwrap().add_root_certificate(root).build().unwrap();
+        let mut conn = connect_with_client(&client, request(&format!("wss://{HOST}/socket.io/"))).await.unwrap();
+        assert!(matches!(conn.next().await, Some(Ok(Message::Text(txt))) if txt == "0{}"));
+        mock.await.unwrap();
+    }).await.unwrap();
+}
+
+#[tokio::test]
+async fn host_ws_bypasses_socks_and_wss_retries_original_route_after_failed_socks() {
+    let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("ws://{}/socket.io/", origin.local_addr().unwrap());
+    let server = tokio::spawn(async move { let _ = accept_upgrade(origin, false).await; });
+    let mut socket = connect_host(request(&url), Duration::from_secs(4), Some(proxy_port)).await.unwrap();
+    assert!(matches!(socket.next().await, Some(Ok(Message::Text(txt))) if txt == "0{}"));
+    no_connection(&proxy).await;
+    server.await.unwrap();
+
+    let origin = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("wss://{}/socket.io/", origin.local_addr().unwrap());
+    drop(proxy);
+    let client = tokio::spawn(async move { connect_host(request(&url), Duration::from_secs(4), Some(proxy_port)).await.is_err() });
+    let (mut tcp, _) = tokio::time::timeout(Duration::from_secs(4), origin.accept()).await.unwrap().unwrap();
+    assert_eq!(tokio::time::timeout(Duration::from_secs(2), tcp.read_u8()).await.unwrap().unwrap(), 0x16); // TLS ClientHello.
+    drop(tcp);
+    assert!(client.await.unwrap());
+    no_connection(&origin).await;
+}

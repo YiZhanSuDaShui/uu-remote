@@ -112,7 +112,7 @@ mod refresh_tests {
             matches!(socket.next().await,None|Some(Err(_))|Some(Ok(Message::Close(_))))
         });
         let (sender,mut events)=tokio::sync::mpsc::channel(4);
-        let retained=super::SignalingClient::connect(&format!("ws://{address}"),"synthetic-only",sender).await.unwrap();
+        let retained=super::SignalingClient::connect(&format!("ws://{address}"),"synthetic-only",sender,None).await.unwrap();
         assert!(matches!(events.recv().await,Some(super::SignalingEvent::Connected)));
         drop(events);
         assert!(tokio::time::timeout(std::time::Duration::from_secs(2),server).await.unwrap().unwrap());
@@ -136,7 +136,7 @@ mod refresh_tests {
             let _=hold_rx.await; // keep the TCP connection open but silent
         });
         let (sender,mut events)=tokio::sync::mpsc::channel(8);
-        let _client=super::SignalingClient::connect(&format!("ws://{address}"),"synthetic-only",sender).await.unwrap();
+        let _client=super::SignalingClient::connect(&format!("ws://{address}"),"synthetic-only",sender,None).await.unwrap();
         let disconnected=tokio::time::timeout(std::time::Duration::from_secs(8),async {
             loop { if matches!(events.recv().await,Some(super::SignalingEvent::Disconnected)|None) { return; } }
         }).await;
@@ -175,7 +175,7 @@ mod refresh_tests {
         // Capacity 1 and no reader: the first event fills the queue, so the
         // receive loop would park inside `send().await` without the watchdog.
         let (sender,_events)=tokio::sync::mpsc::channel(1);
-        let _client=super::SignalingClient::connect(&format!("ws://{address}"),"synthetic-only",sender).await.unwrap();
+        let _client=super::SignalingClient::connect(&format!("ws://{address}"),"synthetic-only",sender,None).await.unwrap();
         let closed=tokio::time::timeout(std::time::Duration::from_secs(15),closed_rx).await;
         assert!(closed.is_ok(),"a blocked consumer must not keep a dead signaling socket open");
     }
@@ -190,7 +190,7 @@ mod refresh_tests {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         });
         let req=format!("ws://{address}/socket.io/").into_client_request().unwrap();
-        let result=tokio::time::timeout(std::time::Duration::from_secs(5),super::open_socket(req,std::time::Duration::from_secs(1))).await;
+        let result=tokio::time::timeout(std::time::Duration::from_secs(5),super::open_socket(req,std::time::Duration::from_secs(1),None)).await;
         assert!(matches!(result,Ok(Err(_))),"a stalled handshake must fail within the connect timeout");
     }
 
@@ -218,7 +218,7 @@ mod refresh_tests {
             }
         });
         let (sender,mut events)=tokio::sync::mpsc::channel(1);
-        let _client=super::SignalingClient::connect(&format!("ws://{address}"),"synthetic-only",sender).await.unwrap();
+        let _client=super::SignalingClient::connect(&format!("ws://{address}"),"synthetic-only",sender,None).await.unwrap();
         // Let SEND_STALL_TIMEOUT expire while nothing drains the queue.
         tokio::time::sleep(std::time::Duration::from_secs(12)).await;
         assert!(matches!(events.recv().await,Some(super::SignalingEvent::Connected)));
@@ -230,8 +230,9 @@ mod refresh_tests {
 async fn open_socket(
     req: tokio_tungstenite::tungstenite::handshake::client::Request,
     limit: Duration,
+    tunnel_port: Option<u16>,
 ) -> Result<crate::ws_transport::Socket, String> {
-    crate::ws_transport::connect(req, limit).await
+    crate::ws_transport::connect_host(req, limit, tunnel_port).await
 }
 
 impl SignalingClient {
@@ -239,6 +240,7 @@ impl SignalingClient {
         url: &str,
         room_token: &str,
         event_sender: mpsc::Sender<SignalingEvent>,
+        tunnel_port: Option<u16>,
     ) -> Result<Self, String> {
         let ws_url = format!(
             "{}/socket.io/?transport=websocket&EIO=4",
@@ -255,7 +257,7 @@ impl SignalingClient {
             room_token.parse().map_err(|_| "Invalid token header")?,
         );
 
-        let ws_stream = open_socket(req, CONNECT_TIMEOUT).await?;
+        let ws_stream = open_socket(req, CONNECT_TIMEOUT, tunnel_port).await?;
 
         log::info!("Connected to Engine.IO / Socket.IO");
         let (mut write, mut read) = ws_stream.split();

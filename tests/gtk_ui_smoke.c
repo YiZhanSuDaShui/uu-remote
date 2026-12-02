@@ -8,6 +8,25 @@ int uu_i18n_english(void) { return g_strcmp0(g_getenv("UU_LANG"), "zh") != 0; }
 int uu_i18n_save(int english) { (void)english; return 1; }
 #if defined(UI_HOST)
 #include "../c_engine/assist_window.c"
+static char relay_fixture_host[254] = "relay.example.invalid";
+static int relay_writes;
+int uu_relay_read(char *host, size_t host_size, char *user, size_t user_size,
+    char *identity, size_t identity_size, int *port) {
+    g_strlcpy(host, relay_fixture_host, host_size);
+    g_strlcpy(user, "relay-user", user_size);
+    g_strlcpy(identity, "/home/test/relay-key", identity_size);
+    *port = 2222;
+    return 0;
+}
+int uu_relay_write(const char *host, const char *user, const char *identity, int port) {
+    g_assert_cmpstr(user, ==, "relay-user");
+    g_assert_cmpstr(identity, ==, "/home/test/relay-key");
+    g_assert_cmpint(port, ==, 2222);
+    relay_writes++;
+    if (!strcmp(host, "bad/host")) return 1;
+    g_strlcpy(relay_fixture_host, host, sizeof relay_fixture_host);
+    return 0;
+}
 #elif defined(UI_VIEWER)
 #include "../c_engine/viewer_window.c"
 #else
@@ -145,6 +164,25 @@ static gboolean verify(gpointer unused) {
     gtk_combo_box_set_active(GTK_COMBO_BOX(combo), 0);
     g_object_get(gtk_settings_get_default(), "gtk-application-prefer-dark-theme", &dark, NULL);
     g_assert_false(dark);
+#if defined(UI_HOST)
+    RelayFields *fields = g_object_get_data(G_OBJECT(settings), "uu-relay-fields");
+    g_assert_nonnull(fields);
+    g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(fields->host)), ==, "relay.example.invalid");
+    gtk_entry_set_text(GTK_ENTRY(fields->host), "bad/host");
+    gtk_dialog_response(GTK_DIALOG(settings), GTK_RESPONSE_APPLY);
+    g_assert_true(gtk_widget_get_visible(fields->note));
+    g_assert_cmpstr(relay_fixture_host, ==, "relay.example.invalid");
+    gtk_entry_set_text(GTK_ENTRY(fields->host), "replacement.example.invalid");
+    gtk_dialog_response(GTK_DIALOG(settings), GTK_RESPONSE_APPLY);
+    g_assert_cmpint(relay_writes, ==, 2);
+    gtk_button_clicked(GTK_BUTTON(settings_button(window)));
+    GList *reopened = gtk_window_list_toplevels();
+    fields = NULL;
+    for (GList *w = reopened; w && !fields; w = w->next) fields = g_object_get_data(G_OBJECT(w->data), "uu-relay-fields");
+    g_list_free(reopened);
+    g_assert_nonnull(fields);
+    g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(fields->host)), ==, "replacement.example.invalid");
+#endif
     gtk_main_quit();
     return G_SOURCE_REMOVE;
 }
