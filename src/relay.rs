@@ -1,4 +1,7 @@
-//! Optional SSH forwarding for the account host. No passwords or SSH key contents are stored.
+//! Optional SSH forwarding for the account host. Passwords stay in the local private config.
+mod askpass;
+pub(crate) use askpass::run_if_requested as run_askpass_if_requested;
+
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -13,6 +16,8 @@ struct Settings {
     port: u16,
     #[serde(default)]
     identity_file: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    password: String,
 }
 
 impl Settings {
@@ -29,17 +34,33 @@ impl Settings {
             && user.iter().all(|c| c.is_ascii_alphanumeric() || matches!(*c, b'_' | b'-' | b'.'))
             && (identity.is_empty() || (identity.len() <= 1023 && Path::new(identity).is_absolute()
                 && !identity.chars().any(char::is_control)))
+            && (self.password.is_empty() || (identity.is_empty() && askpass::valid_password(&self.password)))
+    }
+
+    #[cfg(any(uu_gtk, test))]
+    fn saved_password(&self, previous: Settings) -> Option<String> {
+        (self.host == previous.host && self.user == previous.user && self.port == previous.port
+            && !previous.password.is_empty()).then_some(previous.password)
     }
 }
 
 fn path() -> PathBuf { crate::config::path().with_file_name("relay.json") }
 
 fn load(path: &Path) -> Result<Option<Settings>, ()> {
-    match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<Settings>(&bytes).ok().filter(Settings::valid).map(Some).ok_or(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(_) => Err(()),
-    }
+    use std::io::Read;
+    use std::os::unix::fs::MetadataExt;
+    let mut file = match std::fs::File::open(path) {
+        Ok(file) => file,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(()),
+    };
+    let meta = file.metadata().map_err(|_| ())?;
+    let mut bytes = Vec::new();
+    file.by_ref().take(16 * 1024).read_to_end(&mut bytes).map_err(|_| ())?;
+    let config: Settings = serde_json::from_slice(&bytes).map_err(|_| ())?;
+    if !config.valid() || (!config.password.is_empty()
+        && (meta.mode() & 0o077 != 0 || meta.uid() != unsafe { libc::geteuid() })) { return Err(()); }
+    Ok(Some(config))
 }
 
 #[cfg(any(uu_gtk, test))]
@@ -148,12 +169,19 @@ fn merge_routes(external: Routes, managed: Routes) -> Routes {
 
 fn ssh_command(config: &Settings, routes: Routes) -> Command {
     let mut command = Command::new("ssh");
-    command.args(["-F", "/dev/null", "-NT", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes",
+    command.args(["-F", "/dev/null", "-NT", "-o", "StrictHostKeyChecking=yes",
         "-o", "ExitOnForwardFailure=yes", "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15",
-        "-o", "ServerAliveCountMax=3", "-o", "PasswordAuthentication=no", "-o", "KbdInteractiveAuthentication=no",
+        "-o", "ServerAliveCountMax=3", "-o", "KbdInteractiveAuthentication=no",
         "-o", "ForwardAgent=no", "-o", "ForwardX11=no"])
+        .env_remove(askpass::SOCKET_ENV).env_remove("SSH_ASKPASS").env_remove("SSH_ASKPASS_REQUIRE")
         .arg("-p").arg(config.port.to_string()).arg("-l").arg(&config.user);
-    if !config.identity_file.is_empty() { command.args(["-o", "IdentitiesOnly=yes", "-i", &config.identity_file]); }
+    if config.password.is_empty() {
+        command.args(["-o", "BatchMode=yes", "-o", "PreferredAuthentications=publickey", "-o", "PasswordAuthentication=no"]);
+        if !config.identity_file.is_empty() { command.args(["-o", "IdentitiesOnly=yes", "-i", &config.identity_file]); }
+    } else {
+        command.args(["-o", "BatchMode=no", "-o", "PreferredAuthentications=password", "-o", "PasswordAuthentication=yes",
+            "-o", "PubkeyAuthentication=no", "-o", "NumberOfPasswordPrompts=1"]);
+    }
     if let Some(port) = routes.room { command.arg("-L").arg(format!("127.0.0.1:{port}:api.nrd.nie.163.com:443")); }
     if let Some(port) = routes.signaling { command.arg("-D").arg(format!("127.0.0.1:{port}")); }
     command.arg("--").arg(&config.host).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).kill_on_drop(true);
@@ -169,23 +197,29 @@ async fn start(settings: &Settings, room: bool, signaling: bool) -> Result<Tunne
     };
     let routes = Routes { room: port(&room_socket)?, signaling: port(&signaling_socket)? };
     let mut command = ssh_command(settings, routes);
+    let askpass = (!settings.password.is_empty()).then(|| askpass::Askpass::new(&mut command))
+        .transpose().map_err(|_| ())?;
     drop((room_socket, signaling_socket)); // SSH has to bind the two distinct loopback ports itself.
     let mut child = command.spawn().map_err(|_| ())?;
     // The SOCKS listener is opened after the fixed listener; probing it avoids a speculative API TCP request.
     let ready_port = routes.signaling.or(routes.room).ok_or(())?;
-    let result = tokio::time::timeout(Duration::from_secs(12), async {
+    let wait_ready = async {
         loop {
             if child.try_wait().map_err(|_| ())?.is_some() { return Err(()); }
             if tokio::net::TcpStream::connect((Ipv4Addr::LOCALHOST, ready_port)).await.is_ok() {
                 // Allow ExitOnForwardFailure to report a conflicting listener before using the port.
                 tokio::time::sleep(Duration::from_millis(80)).await;
-                if matches!(child.try_wait(), Ok(None)) { return Ok(()); }
-                return Err(());
+                return if matches!(child.try_wait(), Ok(None)) { Ok(()) } else { Err(()) };
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-    }).await;
-    if !matches!(result, Ok(Ok(()))) { let _ = child.kill().await; return Err(()); }
+    };
+    let deliver = async {
+        if let Some(askpass) = askpass { askpass.send(&settings.password).await.map_err(|_| ())?; }
+        Ok(())
+    };
+    let result = tokio::time::timeout(Duration::from_secs(12), async { tokio::try_join!(wait_ready, deliver) }).await;
+    if !matches!(result, Ok(Ok(_))) { let _ = child.kill().await; return Err(()); }
     Ok(Tunnel { settings: settings.clone(), routes, child })
 }
 
@@ -197,7 +231,8 @@ mod ui {
     // The C caller supplies writable, NUL-terminated field buffers with the declared lengths.
     #[no_mangle]
     unsafe extern "C" fn uu_relay_read(host: *mut libc::c_char, host_size: usize, user: *mut libc::c_char,
-        user_size: usize, identity: *mut libc::c_char, identity_size: usize, port: *mut libc::c_int) -> libc::c_int
+        user_size: usize, identity: *mut libc::c_char, identity_size: usize,
+        port: *mut libc::c_int, has_password: *mut libc::c_int) -> libc::c_int
     {
         let settings = match load(&path()) { Ok(Some(s)) => s, Ok(None) => return 0, Err(()) => return 1 };
         unsafe fn copy(out: *mut libc::c_char, size: usize, text: &str) {
@@ -209,19 +244,28 @@ mod ui {
         copy(user, user_size, &settings.user);
         copy(identity, identity_size, &settings.identity_file);
         if !port.is_null() { *port = i32::from(settings.port); }
+        if !has_password.is_null() { *has_password = i32::from(!settings.password.is_empty()); }
         0
     }
 
     #[no_mangle]
     unsafe extern "C" fn uu_relay_write(host: *const libc::c_char, user: *const libc::c_char,
-        identity: *const libc::c_char, port: libc::c_int) -> libc::c_int
+        identity: *const libc::c_char, port: libc::c_int, password_mode: libc::c_int, password: *const libc::c_char) -> libc::c_int
     {
-        if host.is_null() || user.is_null() || identity.is_null() { return 1; }
-        let (Ok(host), Ok(user), Ok(identity), Ok(port)) = (CStr::from_ptr(host).to_str(),
-            CStr::from_ptr(user).to_str(), CStr::from_ptr(identity).to_str(), u16::try_from(port)) else { return 1; };
+        if host.is_null() || user.is_null() || identity.is_null() || password.is_null() { return 1; }
+        let (Ok(host), Ok(user), Ok(identity), Ok(port), Ok(password)) = (CStr::from_ptr(host).to_str(),
+            CStr::from_ptr(user).to_str(), CStr::from_ptr(identity).to_str(), u16::try_from(port), CStr::from_ptr(password).to_str()) else { return 1; };
         let host = host.trim();
-        let settings = Settings { host: host.into(), user: user.trim().into(), port, identity_file: identity.trim().into() };
-        if !host.is_empty() && !settings.valid() { return 1; }
+        let mut settings = Settings { host: host.into(), user: user.trim().into(), port, identity_file: String::new(), password: String::new() };
+        if !host.is_empty() {
+            if password_mode != 0 {
+                settings.password = if password.is_empty() {
+                    let Some(saved) = load(&path()).ok().flatten().and_then(|old| settings.saved_password(old)) else { return 3; };
+                    saved
+                } else { password.to_owned() };
+            } else { settings.identity_file = identity.trim().into(); }
+            if !settings.valid() { return 1; }
+        }
         if save(&path(), (!host.is_empty()).then_some(&settings)).is_ok() { 0 } else { 2 }
     }
 }
@@ -230,7 +274,8 @@ mod ui {
 mod tests {
     use super::*;
     fn fixture() -> Settings {
-        Settings { host: "relay.example.invalid".into(), user: "relay-user".into(), port: 2222, identity_file: "/home/test/my key".into() }
+        Settings { host: "relay.example.invalid".into(), user: "relay-user".into(), port: 2222,
+            identity_file: "/home/test/my key".into(), password: String::new() }
     }
     #[test]
     fn validation_and_ssh_arguments_allow_only_local_forwards() {
@@ -270,5 +315,37 @@ mod tests {
         save(&path, None).unwrap();
         assert!(load(&path).unwrap().is_none());
         std::fs::remove_dir(dir).unwrap();
+    }
+
+    #[test]
+    fn password_is_not_an_argument_or_environment_value_and_is_bound_to_saved_destination() {
+        use std::os::unix::fs::PermissionsExt;
+        let secret = "  test password $'  ";
+        let config = Settings { password: secret.into(), identity_file: String::new(), ..fixture() };
+        assert!(config.valid());
+        assert!(!Settings { password: "two\nlines".into(), ..config.clone() }.valid());
+        assert!(!Settings { password: secret.into(), ..fixture() }.valid());
+        assert!(config.saved_password(config.clone()).as_deref() == Some(secret));
+        for changed in [Settings { port: 22, ..config.clone() }, Settings { user: "new-user".into(), ..config.clone() },
+            Settings { host: "new.example.invalid".into(), ..config.clone() }] {
+            assert!(changed.saved_password(config.clone()).is_none());
+        }
+        let command = ssh_command(&config, Routes { room: Some(38143), signaling: Some(38144) });
+        let args: Vec<_> = command.as_std().get_args().map(|v| v.to_str().unwrap()).collect();
+        assert!(args.contains(&"StrictHostKeyChecking=yes") && args.contains(&"PreferredAuthentications=password"));
+        assert!(args.contains(&"PasswordAuthentication=yes") && args.contains(&"NumberOfPasswordPrompts=1"));
+        assert!(!args.contains(&"-i") && !args.iter().any(|arg| arg.contains(secret)));
+        assert!(!command.as_std().get_envs().filter_map(|(_, value)| value).any(|value| value.to_string_lossy().contains(secret)));
+        let dir = std::env::temp_dir().join(format!("uu-relay-pass-test-{}-{:016x}", std::process::id(), rand::random::<u64>()));
+        let path = dir.join("relay.json");
+        save(&path, Some(&config)).unwrap();
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(load(&path).unwrap().as_ref() == Some(&config));
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(load(&path).is_err());
+        save(&path, Some(&fixture())).unwrap();
+        assert!(load(&path).unwrap().unwrap().password.is_empty());
+        assert!(!std::fs::read_to_string(&path).unwrap().contains("\"password\""));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

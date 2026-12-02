@@ -12,8 +12,9 @@
 #include "ui_theme.h"
 static void on_language(GtkComboBox *c, gpointer note);
 extern int uu_relay_read(char *host, size_t host_size, char *user, size_t user_size,
-    char *identity, size_t identity_size, int *port);
-extern int uu_relay_write(const char *host, const char *user, const char *identity, int port);
+    char *identity, size_t identity_size, int *port, int *has_password);
+extern int uu_relay_write(const char *host, const char *user, const char *identity, int port,
+    int password_mode, const char *password);
 
 enum { CMD_NONE = 0, CMD_ALLOW = 1, CMD_DENY = 2, CMD_RESET = 3, CMD_STOP = 4, CMD_VERIFY = 5, CMD_REFRESH = 6, CMD_CUSTOM = 7, CMD_LOGOUT = 8, CMD_QUIT = 9 };
 enum { VERIFY_TEMPORARY = 0, VERIFY_CUSTOM = 1, VERIFY_BOTH = 2 };
@@ -56,7 +57,7 @@ static GtkWidget *label(const char *text, const char *cls) {
     return l;
 }
 
-typedef struct { GtkWidget *host, *user, *identity, *port, *note; } RelayFields;
+typedef struct { GtkWidget *host, *user, *identity, *port, *auth, *password, *note; } RelayFields;
 
 static void relay_row(GtkWidget *grid, int row, const char *title, GtkWidget *field) {
     GtkWidget *caption = label(title, "key");
@@ -67,16 +68,27 @@ static void relay_row(GtkWidget *grid, int row, const char *title, GtkWidget *fi
     gtk_grid_attach(GTK_GRID(grid), field, 1, row, 1, 1);
 }
 
+static void on_relay_auth(GtkComboBox *combo, gpointer data) {
+    RelayFields *fields = data;
+    gboolean password = gtk_combo_box_get_active(combo) == 1;
+    gtk_widget_set_sensitive(fields->password, password);
+    gtk_widget_set_sensitive(fields->identity, !password);
+}
+
 static void on_host_settings_response(GtkDialog *dialog, gint response, gpointer data) {
     RelayFields *fields = data;
     if (response == GTK_RESPONSE_APPLY) {
         gtk_spin_button_update(GTK_SPIN_BUTTON(fields->port));
         int result = uu_relay_write(gtk_entry_get_text(GTK_ENTRY(fields->host)),
             gtk_entry_get_text(GTK_ENTRY(fields->user)), gtk_entry_get_text(GTK_ENTRY(fields->identity)),
-            gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(fields->port)));
+            gtk_spin_button_get_value_as_int(GTK_SPIN_BUTTON(fields->port)),
+            gtk_combo_box_get_active(GTK_COMBO_BOX(fields->auth)) == 1,
+            gtk_entry_get_text(GTK_ENTRY(fields->password)));
         if (result != 0) {
             gtk_label_set_text(GTK_LABEL(fields->note), result == 1
-                ? L("请填写有效的主机名、SSH 账号和端口。私钥须填写绝对路径。", "Enter a valid host, SSH account and port. The key path must be absolute.")
+                ? L("请检查主机名、账号和端口。私钥须用绝对路径，密码须为单行。", "Check the host, account and port. Use an absolute key path or a single-line password.")
+                : result == 3
+                ? L("请填写该服务器及账号的 SSH 密码。", "Enter the SSH password for this server and account.")
                 : L("无法保存本地中转配置。", "Could not save the local relay settings."));
             gtk_widget_show(fields->note);
             return;
@@ -102,6 +114,12 @@ static void on_host_settings(GtkButton *button, gpointer parent) {
     gtk_grid_set_column_spacing(GTK_GRID(grid), 12);
     RelayFields *fields = g_new0(RelayFields, 1);
     fields->host = gtk_entry_new(); fields->user = gtk_entry_new(); fields->identity = gtk_entry_new();
+    fields->auth = gtk_combo_box_text_new(); fields->password = gtk_entry_new();
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(fields->auth), L("SSH 密钥", "SSH key"));
+    gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(fields->auth), L("SSH 密码", "SSH password"));
+    gtk_entry_set_visibility(GTK_ENTRY(fields->password), FALSE);
+    gtk_entry_set_input_purpose(GTK_ENTRY(fields->password), GTK_INPUT_PURPOSE_PASSWORD);
+    gtk_entry_set_max_length(GTK_ENTRY(fields->password), 1023);
     fields->port = gtk_spin_button_new_with_range(1, 65535, 1);
     gtk_spin_button_set_numeric(GTK_SPIN_BUTTON(fields->port), TRUE);
     gtk_entry_set_max_length(GTK_ENTRY(fields->host), 253);
@@ -112,10 +130,12 @@ static void on_host_settings(GtkButton *button, gpointer parent) {
     relay_row(grid, 0, L("服务器", "Server"), fields->host);
     relay_row(grid, 1, L("SSH 端口", "SSH port"), fields->port);
     relay_row(grid, 2, L("SSH 账号", "SSH account"), fields->user);
-    relay_row(grid, 3, L("私钥文件路径", "Private key path"), fields->identity);
+    relay_row(grid, 3, L("认证方式", "Authentication"), fields->auth);
+    relay_row(grid, 4, L("私钥文件路径", "Private key path"), fields->identity);
+    relay_row(grid, 5, L("SSH 密码", "SSH password"), fields->password);
     gtk_box_pack_start(GTK_BOX(area), grid, FALSE, FALSE, 0);
-    GtkWidget *help = label(L("仅转发建房与被控端信令。请先在本机信任服务器主机密钥并配置公钥认证。保存后下次建房生效。",
-        "Only room creation and host signaling are forwarded. Trust the server host key and configure SSH key authentication first. Applies when the next room is created."), "note");
+    GtkWidget *help = label(L("先在本机核验并信任服务器主机密钥。密码只在本机明文保存；修改在下次建房生效。",
+        "Verify and trust the server host key first. Passwords are stored locally in plain text. Changes apply when the next room is created."), "note");
     gtk_label_set_line_wrap(GTK_LABEL(help), TRUE);
     gtk_label_set_max_width_chars(GTK_LABEL(help), 58);
     gtk_box_pack_start(GTK_BOX(area), help, FALSE, FALSE, 0);
@@ -124,8 +144,8 @@ static void on_host_settings(GtkButton *button, gpointer parent) {
     gtk_widget_set_no_show_all(fields->note, TRUE);
     gtk_box_pack_start(GTK_BOX(area), fields->note, FALSE, FALSE, 0);
     char host[254] = "", user[65] = "", identity[1024] = "";
-    int port = 22;
-    if (uu_relay_read(host, sizeof host, user, sizeof user, identity, sizeof identity, &port) != 0) {
+    int port = 22, has_password = 0;
+    if (uu_relay_read(host, sizeof host, user, sizeof user, identity, sizeof identity, &port, &has_password) != 0) {
         gtk_label_set_text(GTK_LABEL(fields->note), L("无法读取中转配置，可重新填写并保存。", "Relay settings could not be read. Enter and save them again."));
         gtk_widget_show(fields->note);
     }
@@ -133,6 +153,10 @@ static void on_host_settings(GtkButton *button, gpointer parent) {
     gtk_entry_set_text(GTK_ENTRY(fields->user), user);
     gtk_entry_set_text(GTK_ENTRY(fields->identity), identity);
     gtk_spin_button_set_value(GTK_SPIN_BUTTON(fields->port), port);
+    if (has_password) gtk_entry_set_placeholder_text(GTK_ENTRY(fields->password), L("已保存，留空保留", "Saved; leave blank to keep"));
+    gtk_combo_box_set_active(GTK_COMBO_BOX(fields->auth), has_password ? 1 : 0);
+    on_relay_auth(GTK_COMBO_BOX(fields->auth), fields);
+    g_signal_connect(fields->auth, "changed", G_CALLBACK(on_relay_auth), fields);
     g_object_set_data_full(G_OBJECT(dialog), "uu-relay-fields", fields, g_free);
     g_signal_connect(dialog, "response", G_CALLBACK(on_host_settings_response), fields);
     gtk_widget_show_all(dialog);

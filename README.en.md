@@ -403,9 +403,9 @@ connect from 开始协助 (remote assistance) in UU Remote.
 
 ### Optional host signaling relay
 
-On the host, open the main window (`uuremote-server show`), choose **Settings → Signaling relay (SSH)**, enter the server, SSH port and dedicated account, and select **Save relay**. The key path is optional; if omitted, OpenSSH uses the default identities or an SSH agent available to the host service. Set up public-key authentication for the local service user and add the independently verified server host key to that user's `known_hosts` first. Passwords and unknown host keys are not accepted.
+On the host, open the main window (`uuremote-server show`), choose **Settings → Signaling relay (SSH)**, enter the server, SSH port and account, and select **SSH password** or **SSH key**, then **Save relay**. Password mode requires a server that permits SSH password authentication and a local OpenSSH client 8.4 or newer; no private key is needed. In key mode, leaving the path empty uses default OpenSSH identities or an SSH agent available to the host service. In either mode, add the independently verified server host key to the service user's `known_hosts` first.
 
-Unencrypted `relay.json` beside the login config has mode `0600`. It stores only connection settings and the optional key path, not the key itself. Edits apply when the next room is created and do not disconnect an active session. Clear the server and save to disable the managed relay.
+Local `relay.json`, beside the login config, has mode `0600`. Passwords are stored in plain text and never put in command arguments or logs. A saved password is not shown when reopening the dialog. Leave its field blank to keep it only if the server, port and account are unchanged. Switching to key mode removes the saved password; key contents are never stored. Edits apply when the next room is created, without disconnecting an active session. Clear the server and save to disable the managed relay.
 
 Headless deployments with an existing SSH/systemd tunnel can still specify both `127.0.0.1` listener ports via environment variables. Each overrides the saved relay for that route; set it to `0` to disable that route. With no relay configured, routing is unchanged.
 

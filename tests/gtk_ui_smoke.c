@@ -10,20 +10,26 @@ int uu_i18n_save(int english) { (void)english; return 1; }
 #include "../c_engine/assist_window.c"
 static char relay_fixture_host[254] = "relay.example.invalid";
 static int relay_writes;
+static int relay_has_password;
 int uu_relay_read(char *host, size_t host_size, char *user, size_t user_size,
-    char *identity, size_t identity_size, int *port) {
+    char *identity, size_t identity_size, int *port, int *has_password) {
     g_strlcpy(host, relay_fixture_host, host_size);
     g_strlcpy(user, "relay-user", user_size);
-    g_strlcpy(identity, "/home/test/relay-key", identity_size);
+    g_strlcpy(identity, relay_has_password ? "" : "/home/test/relay-key", identity_size);
     *port = 2222;
+    *has_password = relay_has_password;
     return 0;
 }
-int uu_relay_write(const char *host, const char *user, const char *identity, int port) {
+int uu_relay_write(const char *host, const char *user, const char *identity, int port,
+    int password_mode, const char *password) {
     g_assert_cmpstr(user, ==, "relay-user");
-    g_assert_cmpstr(identity, ==, "/home/test/relay-key");
+    if (!password_mode && !relay_has_password) g_assert_cmpstr(identity, ==, "/home/test/relay-key");
     g_assert_cmpint(port, ==, 2222);
     relay_writes++;
     if (!strcmp(host, "bad/host")) return 1;
+    if (password_mode && !*password && (!relay_has_password || strcmp(host, relay_fixture_host))) return 3;
+    if (password_mode && *password) g_assert_true(!strcmp(password, "ui synthetic password"));
+    relay_has_password = password_mode;
     g_strlcpy(relay_fixture_host, host, sizeof relay_fixture_host);
     return 0;
 }
@@ -168,6 +174,8 @@ static gboolean verify(gpointer unused) {
     RelayFields *fields = g_object_get_data(G_OBJECT(settings), "uu-relay-fields");
     g_assert_nonnull(fields);
     g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(fields->host)), ==, "relay.example.invalid");
+    g_assert_cmpint(gtk_combo_box_get_active(GTK_COMBO_BOX(fields->auth)), ==, 0);
+    g_assert_false(gtk_widget_get_sensitive(fields->password));
     gtk_entry_set_text(GTK_ENTRY(fields->host), "bad/host");
     gtk_dialog_response(GTK_DIALOG(settings), GTK_RESPONSE_APPLY);
     g_assert_true(gtk_widget_get_visible(fields->note));
@@ -180,8 +188,33 @@ static gboolean verify(gpointer unused) {
     fields = NULL;
     for (GList *w = reopened; w && !fields; w = w->next) fields = g_object_get_data(G_OBJECT(w->data), "uu-relay-fields");
     g_list_free(reopened);
+    GtkWidget *relay_dialog = fields ? gtk_widget_get_toplevel(fields->host) : NULL;
     g_assert_nonnull(fields);
     g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(fields->host)), ==, "replacement.example.invalid");
+    gtk_combo_box_set_active(GTK_COMBO_BOX(fields->auth), 1);
+    g_assert_true(gtk_widget_get_sensitive(fields->password));
+    g_assert_false(gtk_widget_get_sensitive(fields->identity));
+    g_assert_false(gtk_entry_get_visibility(GTK_ENTRY(fields->password)));
+    gtk_dialog_response(GTK_DIALOG(relay_dialog), GTK_RESPONSE_APPLY);
+    g_assert_true(gtk_widget_get_visible(fields->note));
+    gtk_entry_set_text(GTK_ENTRY(fields->password), "ui synthetic password");
+    gtk_dialog_response(GTK_DIALOG(relay_dialog), GTK_RESPONSE_APPLY);
+    g_assert_true(relay_has_password);
+    gtk_button_clicked(GTK_BUTTON(settings_button(window)));
+    reopened = gtk_window_list_toplevels(); fields = NULL;
+    for (GList *w = reopened; w && !fields; w = w->next) fields = g_object_get_data(G_OBJECT(w->data), "uu-relay-fields");
+    g_list_free(reopened);
+    g_assert_nonnull(fields);
+    g_assert_cmpint(gtk_combo_box_get_active(GTK_COMBO_BOX(fields->auth)), ==, 1);
+    g_assert_cmpstr(gtk_entry_get_text(GTK_ENTRY(fields->password)), ==, "");
+    relay_dialog = gtk_widget_get_toplevel(fields->host);
+    gtk_entry_set_text(GTK_ENTRY(fields->host), "third.example.invalid");
+    gtk_dialog_response(GTK_DIALOG(relay_dialog), GTK_RESPONSE_APPLY);
+    g_assert_true(gtk_widget_get_visible(fields->note));
+    g_assert_cmpstr(relay_fixture_host, ==, "replacement.example.invalid");
+    gtk_combo_box_set_active(GTK_COMBO_BOX(fields->auth), 0);
+    gtk_dialog_response(GTK_DIALOG(relay_dialog), GTK_RESPONSE_APPLY);
+    g_assert_false(relay_has_password);
 #endif
     gtk_main_quit();
     return G_SOURCE_REMOVE;

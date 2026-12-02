@@ -402,8 +402,13 @@ fn show_running_host() -> Result<(), Box<dyn std::error::Error>> {
     Err(Box::new(std::process::Command::new("/proc/self/exe").env("UU_SHOW_WINDOW", "1").exec()))
 }
 
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    relay::run_askpass_if_requested();
+    run_host()
+}
+
 #[tokio::main]
-async fn main() -> Result<(), Box<dyn std::error::Error>> {
+async fn run_host() -> Result<(), Box<dyn std::error::Error>> {
     let env_problems = env_conf::load();
     // Not signed in, with a desktop: one window offers remote assistance (guest identity) and the QR
     // login together; signing in restarts the host in account mode (assistance continues there).
